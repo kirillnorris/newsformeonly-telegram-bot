@@ -3,6 +3,7 @@ import os, time, re, json, html, hashlib
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlencode
 from pathlib import Path
 import requests, feedparser
 ROOT=Path(__file__).parent
@@ -30,9 +31,13 @@ def steam_names(items, cache):
             if v: cache[k]=v
     for i in items: i['title']=cache.get(i['key'],i['title'])
 
+def topic_url(region, title):
+    params = {'geo': region, 'q': title, 'date': 'now 7-d', 'hl': 'ru'}
+    return 'https://trends.google.com/trends/explore?' + urlencode(params)
+
 def google(region):
     f=feedparser.parse(get('https://trends.google.com/trending/rss',params={'geo':region}).content)
-    return [item('Google '+region,e.title.casefold(),e.title,e.get('link','https://trends.google.com/trending?geo='+region),topic='поиск') for e in f.entries[:25]]
+    return [item('Google '+region,e.title.casefold(),e.title,topic_url(region, e.title),topic='поиск') for e in f.entries[:25]]
 
 def youtube(region):
     key=os.getenv('YOUTUBE_API_KEY')
@@ -106,6 +111,13 @@ def analyze(items,state,now):
 
 def render(i):
     esc=html.escape
+    if i['platform'].startswith('Google '):
+        region = i['platform'].split()[-1]
+        url = html.escape(topic_url(region, i['title']), quote=True)
+        country = {'US': 'США', 'RU': 'России'}.get(region, region)
+        return (f"<b>{esc(i['title'])}</b>\n"
+                f"Запрос попал в список популярных поисковых тем в {esc(country)}.\n"
+                f'<a href="{url}">Посмотреть интерес к запросу за неделю</a>')
     lines=[f"<b>{esc(i['platform'])}</b> · <a href=\"{esc(i['url'],quote=True)}\">{esc(i['title'])}</a>",f"Индекс сигнала: {i['score']}/100 (эвристика)"]
     if i['metric'] is not None: lines.append(f"{i['unit']}: {i['metric']:,}")
     if i['growth'] is not None: lines.append(f"Изменение за {i['hours']:.1f} ч: {i['growth']:+.1f}%")
