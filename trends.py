@@ -1,4 +1,6 @@
 """Public signals and optional official APIs. No estimated platform metrics."""
+import calendar
+from bs4 import BeautifulSoup
 import os, time, re, json, html, hashlib
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -13,6 +15,56 @@ def get(url, **kw):
 
 def item(platform, key, title, url, metric=None, unit='', topic=''):
     return dict(platform=platform,key=platform+':'+str(key),title=str(title)[:180],url=url,metric=metric,unit=unit,topic=topic)
+
+SPORT = re.compile(
+    r'\b(?:sports?|football\w*|soccer|basketball|baseball|hockey|tennis|boxing|cricket|rugby|'
+    r'golf|volleyball|athletics|athlete\w*|wrestling|olympic\w*|grand prix|formula (?:one|1)|'
+    r'nba|wnba|nhl|nfl|mlb|fifa|uefa|ufc|mma|champions league|premier league|world cup|'
+    r'футбол\w*|баскетбол\w*|спорт\w*|хокке\w*|теннис\w*|волейбол\w*|бейсбол\w*|'
+    r'биатлон\w*|бокс(?:а|е|ом|ёр\w*|ер\w*)?|регби|олимпиад\w*|чемпионат\w* мира|'
+    r'лига чемпионов|нба|нхл|рпл|кхл|месси|роналду|messi|ronaldo)\b', re.I)
+PLATFORM = re.compile(r'youtube|ютуб|ютьюб|тик[ -]?ток|tik[ -]?tok|#?shorts\b', re.I)
+BUZZ = re.compile(r'viral|trend|challenge|meme|million views|популяр|миллион\w* просмотр|вирусн|вируся|тренд|челлендж|мем', re.I)
+ACTION = re.compile(
+    r'\b(?:повторя\w*|показыва\w*|снима\w*|танцу\w*|пародиру\w*|сравнива\w*|'
+    r'разыгрыва\w*|переодева\w*|накладыва\w*|монтиру\w*|изобража\w*|'
+    r'синхронизиру\w*|превраща\w*|подставля\w*|пытаю\w*|вставля\w*|'
+    r'(?:re)?creat(?:e|es|ing)|show(?:s|ing)?|dance|dancing|lip.sync\w*|'
+    r'imitat\w*|pretend\w*|reenact\w*|dress(?:es|ing)? up|film(?:s|ing)?|'
+    r'parody|overlay\w*|swap\w*|replac\w*|transform\w*|edit(?:s|ing)?)\b', re.I)
+
+def describe_video(title, body, chart_video=False):
+    soup = BeautifulSoup(body or '', 'html.parser')
+    for el in soup.select('script,style,footer,aside'):
+        el.decompose()
+    text = ' '.join(soup.stripped_strings)
+    context = title + ' ' + text[:1600]
+    if SPORT.search(context) or (not chart_video and not (PLATFORM.search(context) and BUZZ.search(context))):
+        return ''
+    for sentence in re.split(r'(?<=[.!?…])\s+|\n+', text) + [title]:
+        sentence = ' '.join(sentence.split())
+        if 28 <= len(sentence) <= 360 and ACTION.search(sentence) and not re.search(
+                r'https?://|subscribe|подписывай|click here', sentence, re.I):
+            return sentence
+    return ''
+
+def editorial(feed_url):
+    feed = feedparser.parse(get(feed_url).content)
+    found = []
+    for e in feed.entries[:45]:
+        date = e.get('published_parsed') or e.get('updated_parsed')
+        if not date or time.time() - calendar.timegm(date) > 7 * 86400:
+            continue
+        title, url = e.get('title', ''), e.get('link', '')
+        if not url.startswith(('https://', 'http://')):
+            continue
+        body = next((p.value for p in e.get('content', []) if p.get('value')), e.get('summary', ''))
+        description = describe_video(title, body)
+        if description:
+            text = title + ' ' + BeautifulSoup(body, 'html.parser').get_text(' ',strip=True)[:1600]
+            platform = 'TikTok' if re.search(r'tik[ -]?tok|тик[ -]?ток', text, re.I) else 'YouTube'
+            found.append(dict(item(platform, url, title, url, topic='видеотренд'), description=description))
+    return found
 
 def steam():
     data=get('https://api.steampowered.com/ISteamChartsService/GetMostPlayedGames/v1/').json()
@@ -43,7 +95,23 @@ def youtube(region):
     key=os.getenv('YOUTUBE_API_KEY')
     if not key: return []
     d=get('https://www.googleapis.com/youtube/v3/videos',params={'key':key,'part':'snippet,statistics','chart':'mostPopular','regionCode':region,'maxResults':25}).json()
-    return [item('YouTube '+region,v['id'],v['snippet']['title'],'https://www.youtube.com/watch?v='+v['id'],int(v['statistics']['viewCount']) if 'viewCount' in v['statistics'] else None,'просмотры','видео') for v in d['items']]
+    results = []
+    for video in d['items']:
+        snippet = video['snippet']
+        title = snippet['title']
+        desc = snippet.get('description', '')
+        if snippet.get('categoryId') == '17' or SPORT.search(title+' '+desc[:1200]):
+            continue
+        description = describe_video(title, desc, chart_video=True)
+        if not description:
+            continue
+        count = video['statistics'].get('viewCount')
+        entry = item('YouTube '+region, video['id'], title,
+                     'https://www.youtube.com/watch?v='+video['id'],
+                     int(count) if count else None, 'просмотры', 'видеотренд')
+        results.append(dict(entry, description=description))
+    return results
+
 
 def twitch():
     cid,secret=os.getenv('TWITCH_CLIENT_ID'),os.getenv('TWITCH_CLIENT_SECRET')
@@ -66,13 +134,30 @@ def github():
 def media(query, topic, region):
     lang='ru' if region=='RU' else 'en'; ceid=region+':'+lang
     f=feedparser.parse(get('https://news.google.com/rss/search',params={'q':query+' when:1d','hl':lang,'gl':region,'ceid':ceid}).content)
-    return [item('СМИ '+region,e.get('id',e.title),e.title,e.link,topic=topic) for e in f.entries[:8]]
+    results = []
+    for e in f.entries[:15]:
+        if not e.get('title') or not e.get('link'): continue
+        entry = item('СМИ '+region, e.get('id', e.link), e.title, e.link, topic=topic)
+        if topic in ('TikTok', 'YouTube'):
+            desc = describe_video(e.title, e.get('summary', ''))
+            if not desc: continue
+            entry.update(platform=topic, topic='видеотренд', description=desc, key=topic+':'+e.link)
+        results.append(entry)
+    return results
+
 
 def collect(cfg):
     tasks=[('Steam',steam),('Reddit',reddit),('GitHub',github),('Twitch',twitch)]
+    for feed in ('https://www.tubefilter.com/feed/', 'https://lifehacker.ru/feed/', 'https://dtf.ru/rss'):
+        tasks.append((feed, lambda feed=feed: editorial(feed)))
     for r in cfg['regions']:
-        tasks.extend([('Google '+r,lambda r=r:google(r)),('YouTube '+r,lambda r=r:youtube(r))])
-        for q,t in [('TikTok viral trend meme' if r!='RU' else 'Тикток вирусный тренд мем','TikTok (СМИ)'),('viral indie game Steam' if r!='RU' else 'популярная инди игра Steam','игры'),('viral meme YouTube Shorts','мемы и Shorts'),('crypto trending token TON','крипто')]:
+        tasks.append(('YouTube '+r,lambda r=r:youtube(r)))
+        queries = [
+            ('TikTok (тренд OR челлендж OR повторяют)' if r=='RU' else 'TikTok (viral OR challenge) creators', 'TikTok'),
+            ('YouTube Shorts (тренд OR мем OR повторяют)' if r=='RU' else 'YouTube Shorts (trend OR meme OR challenge)', 'YouTube'),
+            ('популярная инди игра Steam' if r=='RU' else 'viral indie game Steam', 'игры'),
+            ('TON Telegram', 'крипто')]
+        for q,t in queries:
             tasks.append((t+' '+r,lambda q=q,t=t,r=r:media(q,t,r)))
     def safe(task):
         try:
@@ -111,6 +196,14 @@ def analyze(items,state,now):
 
 def render(i):
     esc=html.escape
+    if i.get('description'):
+        title = esc(i['title'])
+        description = esc(i['description'])
+        heading = esc(i['platform']) + ' · Тренд видео'
+        if i['description'] != i['title']:
+            heading += ' · ' + title
+        return (f'<b>{heading}</b>\n{description}\n'
+                f'<a href="{esc(i["url"],quote=True)}">Подробнее о тренде</a>')
     if i['platform'].startswith('Google '):
         region = i['platform'].split()[-1]
         url = html.escape(topic_url(region, i['title']), quote=True)
@@ -131,17 +224,21 @@ def run(send):
     cfg=json.loads((ROOT/'trends_config.json').read_text()); path=ROOT/'trends_state.json'; state=json.loads(path.read_text()); now=time.time()
     def save():
         tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(state,ensure_ascii=False,separators=(',',':'))); tmp.replace(path)
-    items=collect(cfg); steam_names([i for i in items if i['platform']=='Steam'],state.setdefault('names',{})); results=analyze(items,state,now)
+    items=collect(cfg); steam_names([i for i in items if i['platform']=='Steam'],state.setdefault('names',{})); results=analyze([i for i in items if not SPORT.search(i['title']+' '+i.get('description',''))],state,now)
     alerts=state.setdefault('alerts',{}); daily=state.setdefault('daily',{}); local=datetime.fromtimestamp(now,ZoneInfo(cfg['timezone'])); day=local.date().isoformat()
     if state.get('daily_date')!=day: daily.clear(); state['daily_date']=day
+    for key, old in list(daily.items()):
+        if SPORT.search(old['title']+' '+old.get('description','')) or (old['platform'].startswith(('Google ', 'YouTube ')) or old['topic'] in ('TikTok (СМИ)', 'мемы и Shorts')) and not old.get('description'):
+            del daily[key]
+    results.sort(key=lambda i: bool(i.get('description')), reverse=True)
     for i in results:
         if i['key'] not in daily or i['score']>daily[i['key']]['score']: daily[i['key']]=i
     save()
-    candidates=[i for i in results if (i['growth'] is not None and i['growth']>=cfg['growth_percent'] and i['metric']>=cfg['min_metric'] or i['new'] and i['score']>=cfg['new_score']) and now-alerts.get(i['key'],0)>86400]
+    candidates=[i for i in results if (i.get('description') and i['key'] not in alerts or i['growth'] is not None and i['growth']>=cfg['growth_percent'] and i['metric']>=cfg['min_metric'] or i['new'] and i['score']>=cfg['new_score']) and now-alerts.get(i['key'],0)>86400]
     for i in candidates[:cfg['max_alerts']]:
         send('🔥 <b>Сигнал тренда</b>\n\n'+render(i)); alerts[i['key']]=now; save()
     if local.hour>=cfg['daily_hour'] and state.get('sent_day')!=day and daily:
-        top=sorted(daily.values(),key=lambda i:i['score'],reverse=True)[:10]
+        top=sorted(daily.values(),key=lambda i:(bool(i.get('description')),i['score']),reverse=True)[:10]
         # Two short messages; record each part to avoid duplicate on retry.
         parts=state.setdefault('daily_parts',{})
         for n in range(0,len(top),5):
