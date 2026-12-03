@@ -3,6 +3,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import requests, feedparser
 from bs4 import BeautifulSoup
+from trends import excluded
 
 ROOT = Path(__file__).parent
 STATE = ROOT / 'state.json'
@@ -15,13 +16,13 @@ def clean(s):
 
 TOPICS = {
     'Telegram и TON': r'\b(?:telegram|телеграм\w*|ton|toncoin|тонкоин\w*|fragment|tonkeeper)\b',
-    'Игры и разработка': r'инди|indie|визуальн\w* новелл|visual novel|godot|ren.?py|unity|unreal engine|геймдизайн|game design|озвучк|анимаци|сценарн\w* инструмент',
+    'Игры и разработка': r'Steam|игровой релиз|демоверси|видеоигр|онлайн игроков|game launch|early access|инди|indie|визуальн\w* новелл|visual novel|godot|ren.?py|unity|unreal engine|геймдизайн|game design|озвучк|анимаци|сценарн\w* инструмент',
     'Тренды для роликов': r'tiktok|тикток|shorts|reels|мем\w*|\bmemes?\b|коротк\w* видео',
 }
 PRICE = re.compile(r'прогноз цен|технический анализ|price prediction|price analysis|цена ton|курс ton', re.I)
 
 def topic(title, excerpt, origin):
-    if PRICE.search(title):
+    if excluded(title + " " + excerpt) or PRICE.search(title):
         return None
     for sample in (title, excerpt[:350]):
         for name, pattern in TOPICS.items():
@@ -80,8 +81,8 @@ def fetch(task):
             key = hashlib.sha256(re.sub(r'\W+', '', title.casefold()).encode()).hexdigest()
             summary = clean(e.get('summary'))
             body = max((part.get('value', '') for part in e.get('content', [])), key=len, default='')
-            chosen = topic(title, summary, category)
-            if chosen:
+            chosen = topic(title, summary + " " + clean(body)[:600], category)
+            if chosen and not excluded(link + ' ' + clean(body)):
                 out.append(dict(key=key, title=title, link=link, category=chosen, ts=ts,
                                 summary=summary, body=body))
         return out
