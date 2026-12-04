@@ -41,8 +41,30 @@ GTA = re.compile(
 def excluded(text):
     return bool(SPORT.search(text) or GTA.search(text))
 
+MINOR = re.compile(r'покажут что-то|показал\w* (?:один |новый )?скриншот|очередной слух|easter egg|пасхалк|tiny detail|minor detail|мелк\w+ детал|незаметн\w+ детал|фанат\w* (?:обнаруж|замети|наш[её]л)|fan spots|player discovers|опечатк|исправил\w* одну ошибку', re.I)
+PREVIEW = re.compile(r'в разработке|разрабатыва|разработчик\w* (?:рассказ|показа)|дневник разработ|тизер|геймплейн\w* (?:трейлер|ролик)|анонсир|представили игру|ожидаем\w* игр|скриншот|анонс\b|выйдет|devlog|in development|upcoming|teaser|first look|announc|will launch|release date|gameplay trailer', re.I)
+DEMAND = re.compile(r'\d[\d .,]*(?:k|m|тыс\w*|млн|миллион\w*|million)?\s*(?:wishlists?|списк\w* желаемого|добавлен\w* в желаемое)|most.wishlisted|лидер\w* (?:списка|чарта) желаемого|самых ожидаемых.{0,20}(?:steam|стим)|рекорд\w* (?:демо|фестиваля)', re.I)
+PLAYABLE = re.compile(r'уже доступ|вышл[аои]|состоялся релиз|запустил\w*|выпустил\w*|теперь доступ|релиз состоялся|стала бесплатной|out now|available now|has launched|has released|now available', re.I)
+IMPACT = re.compile(r'рекорд|миллион|пик\w* онлайн|копий|побил\w*|крупн\w* обновлен|record|concurrent players|copies sold|million views|major update', re.I)
+HARM = re.compile(r'уби[тйл]|погиб|смерт|ранен|пострадал|травм|насили|похищен|стрельб|пожар|killed|dead\b|death|injur|murder|shooting|assault|abuse|kidnap', re.I)
+SATIRE = re.compile(r'сатир|выдуманн|первоапрельск|satire|fictional story|april fool', re.I)
+ODD = re.compile(r'курь[её]з|по ошибке|перепутал|застрял|сам вызвал полицию|неудачн\w* (?:ограб|краж)|пытал\w* ограбить.{0,60} но|оставил\w* паспорт|вернул\w* украденн|вор вернул|наш[её]л.{0,30}через \d+ лет|mistakenly|accidentally|got stuck|wrong house|called police on himself|escaped .{0,30}(?:zoo|farm)', re.I)
+
+def news_rank(title, excerpt, games):
+    if MINOR.search(title):
+        return None
+    text = title + ' ' + excerpt[:500]
+    preview = bool(games and PREVIEW.search(title) and not PLAYABLE.search(title))
+    if preview and not DEMAND.search(text):
+        return None
+    return (3 * bool(IMPACT.search(text)) + 2 * bool(PLAYABLE.search(title)) - int(preview), preview)
+
 def allowed_signal(i):
     if excluded(' '.join(str(i.get(k, '')) for k in ('title','description','url','topic'))):
+        return False
+    if i['platform'] == 'GitHub' or MINOR.search(i['title']):
+        return False
+    if i['topic'] == 'игры' and PREVIEW.search(i['title']) and not PLAYABLE.search(i['title']):
         return False
     return not (i['platform'] == 'Steam' and i['title'].startswith('Steam App '))
 
@@ -225,7 +247,7 @@ def media(query, topic, region):
 
 
 def collect(cfg):
-    tasks=[('Популярные видео',popular_videos),('Обсуждаемые видео',discussed_videos),('Steam',steam),('Лидеры продаж Steam',popular_games),('Reddit',reddit),('GitHub',github),('Twitch',twitch)]
+    tasks=[('Популярные видео',popular_videos),('Обсуждаемые видео',discussed_videos),('Steam',steam),('Лидеры продаж Steam',popular_games),('Reddit',reddit),('Twitch',twitch)]
     for feed in ('https://www.tubefilter.com/feed/', 'https://lifehacker.ru/feed/', 'https://dtf.ru/rss'):
         tasks.append((feed, lambda feed=feed: editorial(feed)))
     for r in cfg['regions']:
